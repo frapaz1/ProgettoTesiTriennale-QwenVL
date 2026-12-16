@@ -1,0 +1,132 @@
+# config.yaml — configurazione di dominio (Ambiente Ospedaliero / Laboratorio)
+
+# Tipi di evento ammessi (allineati alle classi rilevate da Qwen3-VL)
+event_types:
+  - normal_activity
+  - fall
+  - running
+  - aggression
+  - abandoned_object
+  - crowd_gathering
+  - intrusion
+
+# Significato semantico dei tag
+tag_definitions:
+  person:
+    label: "Persona"
+    description: "Soggetto singolo osservato nella scena (paziente, visitatore o utente)."
+  employee:
+    label: "Personale autorizzato"
+    description: "Medico, infermiere o membro dello staff autorizzato."
+  group:
+    label: "Gruppo di persone"
+    description: "Presenza di più persone riunite nella stessa area."
+  anomaly:
+    label: "Anomalia rilevata da Qwen-VL"
+    description: >-
+      Evento segnalato dal modulo di analisi visiva come insolito, urgente
+      o potenzialmente pericoloso rispetto alla normale routine.
+
+default_tag: person
+
+# Registro telecamere (camera_id : location)
+cameras:
+  micc_lab_v1: Laboratorio MICC (Vista 1 - Yaw -80°)
+  micc_lab_v2: Laboratorio MICC (Vista 2 - Yaw +80°)
+  waiting_room: Sala d'attesa ospedaliera
+  main_corridor: Corridoio principale reparto
+  entrance: Ingresso reparto
+  sala_riunioni: Sala riunioni laboratorio
+
+# Fasce orarie della struttura
+time_windows:
+  - label: "Orario diurno e visite"
+    start: "07:00"
+    end: "20:00"
+    note: >-
+      Persone sedute, al lavoro alle scrivanie o che camminano con calma
+      sono comportamenti normali. Corse improvvise, cadute a terra,
+      colluttazioni o oggetti abbandonati sono anomalie esplicite.
+  - label: "Fascia serale"
+    start: "20:00"
+    end: "23:00"
+    note: >-
+      Afflusso ridotto: assembramenti o movimenti agitati richiedono attenzione.
+  - label: "Turno notturno"
+    start: "23:00"
+    end: "07:00"
+    note: >-
+      Qualsiasi movimento rapido, ingresso non autorizzato o presenza
+      anomala nelle aree comuni va segnalato come criticità.
+
+# Regole speciali legate a telecamere specifiche
+security_rules:
+  restricted_cameras:
+    - camera_id: sala_riunioni
+      rule: >-
+        Durante la fascia notturna (20:00-08:00) la sala riunioni del
+        laboratorio è chiusa: qualsiasi presenza rilevata costituisce
+        un'anomalia contestuale da segnalare.
+
+# Limiti applicativi
+limits:
+  max_events: 1000
+  default_events: 100
+
+# Indici MongoDB creati all'avvio del backend
+mongo_indexes:
+  - timestamp
+  - camera_id
+  - event_type
+
+# Configurazione LLM
+llm:
+  language: it
+  response_language_name: italiano
+  domain_description: "un laboratorio di ricerca / reparto"
+  critical_batch_size: 12
+
+  temperature: 0.01
+  min_num_ctx: 4096
+  min_output_tokens: 4096
+  tokens_per_event: 100
+
+  critical_categories:
+    - "ANOMALIA ESPLICITA"
+    - "ANOMALIA CONTESTUALE"
+
+  prompts:
+    custom_intro: >-
+      Sei un sistema di intelligenza artificiale per il monitoraggio e la sicurezza.
+      Leggi attentamente la lista degli eventi osservati dalle telecamere e
+      rispondi alla richiesta dell'operatore in modo diretto, preciso e conciso.
+    summary_intro: >-
+      Sei un sistema di analisi della sicurezza per {domain_description}. Il tuo
+      compito è classificare ogni evento osservato tenendo conto dell'orario, del
+      luogo e della descrizione visiva fornita dal modulo di visione.
+
+  categories:
+    - name: "ANOMALIA ESPLICITA"
+      guida: "EVENTO PERICOLOSO, EMERGENZA O GRAVE VIOLAZIONE (es. cadute, corse improvvise, aggressioni)."
+      esempio_motivo: "spiega la criticità osservata"
+    - name: "ANOMALIA CONTESTUALE"
+      guida: "evento insolito in relazione all'orario o alla zona specifica."
+      esempio_motivo: "spiega perché l'evento è anomalo in quel contesto"
+    - name: "POTENZIALMENTE ANOMALO"
+      guida: "ambiguo: potrebbe essere normale o sospetto, richiede attenzione."
+      esempio_motivo: "spiega l'ambiguità"
+    - name: "FORSE ROUTINE"
+      guida: "evento normale ma con qualche elemento da notare."
+      esempio_motivo: "spiega perché è plausibile"
+    - name: "ROUTINE"
+      guida: "evento completamente normale per orario, zona e soggetto."
+      esempio_motivo: "conferma normalità"
+
+# Schema del dataset collezione eventi
+event_schema:
+  timestamp_field: timestamp
+  camera_field: camera_id
+  location_field: location
+  description_field: description
+  type_field: event_type
+  tags_field: metadata.tags

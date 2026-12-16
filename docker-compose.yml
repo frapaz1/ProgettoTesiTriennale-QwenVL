@@ -1,0 +1,194 @@
+services:
+  # 1. DATABASE MongoDB
+  mongodb:
+    image: mongo:4.4
+    container_name: mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - rete_sorveglianza
+    healthcheck:
+      test: ["CMD", "mongo", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 1b. BROKER CODE (Redis per RQ)
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    networks:
+      - rete_sorveglianza
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 2. BACKEND (FastAPI)
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: api
+    ports:
+      - "8000:8000"
+    volumes:
+      - clips_data:/app/clips
+    env_file:
+      - .env
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - rete_sorveglianza
+
+  # 3. DASHBOARD FRONTEND (Streamlit)
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: frontend
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    depends_on:
+      - api
+    networks:
+      - rete_sorveglianza
+
+  # 4. LLM LOCALE (Ollama con supporto GPU NVIDIA)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_storage:/root/.ollama
+    deploy: #da togliere se senza gpu Nvidia dedicata
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      - rete_sorveglianza
+
+  # 5. Pull automatico dei modelli Ollama (LLM testuale + Qwen3-VL)
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: ollama_init
+    depends_on:
+      - ollama
+    env_file:
+      - .env
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: >
+      sh -c "
+        set -e;
+        echo 'In attesa che Ollama sia pronto...';
+        until ollama list > /dev/null 2>&1; do sleep 2; done;
+        echo 'Scarico modello testuale: ' $${OLLAMA_MODEL:-llama3.2};
+        ollama pull $${OLLAMA_MODEL:-llama3.2};
+        echo 'Scarico modello Vision-Language: ' $${QWEN_VL_MODEL:-qwen3-vl:8b};
+        ollama pull $${QWEN_VL_MODEL:-qwen3-vl:8b};
+        echo 'Tutti i modelli sono disponibili.';
+      "
+    networks:
+      - rete_sorveglianza
+
+  # 6. Worker per analisi periodiche dashboard
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: worker
+    env_file:
+      - .env
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
+    networks:
+      - rete_sorveglianza
+    restart: unless-stopped
+
+  # 7. PRODUCER VIDEO: Stream RTMP -> Dewarp 360° -> Motion Filter -> Redis Queue
+  qwen-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile.bridge
+    container_name: qwen_bridge
+    env_file:
+      - .env
+    volumes:
+      - clips_data:/app/clips
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    command: >
+      python qwen_bridge.py
+      --stream ${RTMP_STREAM_URL:-rtmp://host.docker.internal:1935/live/live}
+      --camera micc_lab
+      --location "Laboratorio MICC"
+      --dewarp-views "-80,80"
+      --split-camera-ids
+      --buffer-seconds 4.0
+      --sample-fps 5.0
+      --step-seconds 2.0
+      --max-frames 8
+      --motion-threshold 2.0
+      --use-rq
+      --redis-url redis://redis:6379/0
+      --backend http://api:8000
+      --ollama http://ollama:11434/api/chat
+      --model ${QWEN_VL_MODEL:-qwen3-vl:8b}
+      --loop
+    networks:
+      - rete_sorveglianza
+    restart: unless-stopped
+
+  # 8. CONSUMER VLM: Coda RQ -> Inferenza Qwen3-VL -> Clip MP4 + POST /events
+  qwen-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.bridge
+    container_name: qwen_worker
+    env_file:
+      - .env
+    volumes:
+      - clips_data:/app/clips
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+      ollama-init:
+        condition: service_completed_successfully
+    command: ["rq", "worker", "--url", "redis://redis:6379/0", "qwen_inference"]
+    networks:
+      - rete_sorveglianza
+    restart: unless-stopped
+
+networks:
+  rete_sorveglianza:
+    driver: bridge
+
+volumes:
+  mongo_data:
+  ollama_storage:
+  clips_data:
