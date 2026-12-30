@@ -3,6 +3,7 @@ services:
   mongodb:
     image: mongo:4.4
     container_name: mongodb
+    restart: unless-stopped
     ports:
       - "27017:27017"
     volumes:
@@ -19,6 +20,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
     networks:
@@ -35,6 +37,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
     container_name: api
+    restart: unless-stopped
     ports:
       - "8000:8000"
     volumes:
@@ -53,6 +56,7 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
     container_name: frontend
+    restart: unless-stopped
     ports:
       - "8501:8501"
     env_file:
@@ -66,11 +70,12 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: ollama
+    restart: unless-stopped
     ports:
       - "11434:11434"
     volumes:
       - ollama_storage:/root/.ollama
-    deploy: #da togliere se senza gpu Nvidia dedicata
+    deploy: # da togliere se senza gpu Nvidia dedicata
       resources:
         reservations:
           devices:
@@ -143,7 +148,7 @@ services:
       --stream ${RTMP_STREAM_URL:-rtmp://host.docker.internal:1935/live/live}
       --camera micc_lab
       --location "Laboratorio MICC"
-      --dewarp-views "-80,80"
+      --dewarp-views="-80,80"
       --split-camera-ids
       --buffer-seconds 4.0
       --sample-fps 5.0
